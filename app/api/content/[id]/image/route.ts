@@ -3,7 +3,7 @@ import { requireAuth } from '@/lib/supabase/auth';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { logger } from '@/lib/logger';
 import { syncImageKeyFromEnv } from '@/lib/image-key-sync';
-import { generateFeaturedImage, ImageRouteError, type ReferenceImage } from '@/lib/featured-image';
+import { attachReadyFeaturedImage, generateFeaturedImage, ImageRouteError, type ReferenceImage } from '@/lib/featured-image';
 
 // O botão gera a imagem aqui mesmo, sem fila: a Vercel já tem a chave da Together.
 export const maxDuration = 90;
@@ -32,8 +32,17 @@ export async function POST(
     let promptOverride: string | undefined;
     let scene: string | undefined;
     let reference: ReferenceImage | undefined;
+    let ready: { buffer: Buffer } | { url: string } | undefined;
     try {
       const body = await request.json();
+      // Imagem pronta, usada como destaque sem gerar nada: arquivo enviado (data URL) ou link do Canva.
+      if (body && typeof body.uploadedImage === 'string') {
+        const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(body.uploadedImage);
+        if (!match) throw new ImageRouteError('Imagem inválida. Use JPG, PNG ou WebP.', 400);
+        ready = { buffer: Buffer.from(match[2], 'base64') };
+      } else if (body && typeof body.imageUrl === 'string') {
+        ready = { url: body.imageUrl.trim() };
+      }
       if (body && typeof body.prompt === 'string' && body.prompt.trim().length > 10) promptOverride = body.prompt.trim();
       // Frase da pessoa ("uma pessoa na bolsa de valores"): vira a cena; o estilo continua variado.
       if (body && typeof body.scene === 'string' && body.scene.trim().length >= 3) scene = body.scene.trim().slice(0, 400);
@@ -49,7 +58,9 @@ export async function POST(
       if (err instanceof ImageRouteError) throw err;
     }
 
-    const result = await generateFeaturedImage(id, promptOverride, scene, reference);
+    const result = ready
+      ? await attachReadyFeaturedImage(id, ready, 'url' in ready ? 'Canva' : 'UploadedImage')
+      : await generateFeaturedImage(id, promptOverride, scene, reference);
     return NextResponse.json({ success: true, ...result });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Erro ao gerar a imagem.';

@@ -73,6 +73,7 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
   const [imageScene, setImageScene] = useState("");
   const [referenceImage, setReferenceImage] = useState<string | null>(null);
+  const [readyImage, setReadyImage] = useState<string | null>(null);
   const [selectedGenerationLanguage, setSelectedGenerationLanguage] = useState<string>(
     initialContent.language || "pt-BR"
   );
@@ -192,7 +193,11 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
 
   // 3. Disparar Endpoint de Geração de Imagem de Destaque
   // Reduz a foto de referência no navegador (máx. 1280 px, JPEG) antes de enviar.
-  const handleReferenceFile = async (file: File | undefined) => {
+  const handleReferenceFile = (file: File | undefined) => readImageFile(file, 1280, setReferenceImage);
+  // Imagem pronta (foto própria, Canva...): reduzida para no máximo 1600 px antes de enviar.
+  const handleReadyFile = (file: File | undefined) => readImageFile(file, 1600, setReadyImage);
+
+  const readImageFile = async (file: File | undefined, maxSide: number, onDone: (dataUrl: string) => void) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       showNotification("error", "Escolha um arquivo de imagem (JPG, PNG ou WebP).");
@@ -206,12 +211,12 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
         img.onerror = () => reject(new Error("Não foi possível ler a imagem."));
         img.src = url;
       });
-      const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
-      setReferenceImage(canvas.toDataURL("image/jpeg", 0.85));
+      onDone(canvas.toDataURL("image/jpeg", 0.85));
     } catch (err) {
       showNotification("error", err instanceof Error ? err.message : "Não foi possível ler a imagem.");
     } finally {
@@ -219,17 +224,20 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
     }
   };
 
-  const handleGenerateImage = async () => {
+  const handleGenerateImage = async (useReady = false) => {
     setIsImageModalOpen(false);
     setNotification(null);
     setIsGeneratingImage(true);
 
     try {
       const scene = imageScene.trim();
+      const payload = useReady && readyImage
+        ? { uploadedImage: readyImage }
+        : { ...(scene ? { scene } : {}), ...(referenceImage ? { referenceImage } : {}) };
       const res = await fetch(`/api/content/${content.id}/image`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(scene ? { scene } : {}), ...(referenceImage ? { referenceImage } : {}) }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
 
@@ -252,7 +260,8 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
         window.location.reload();
       }
 
-      showNotification("success", "Imagem de destaque gerada e vinculada ao artigo com sucesso!");
+      if (useReady) setReadyImage(null);
+      showNotification("success", useReady ? "Imagem enviada e definida como destaque do artigo." : "Imagem de destaque gerada e vinculada ao artigo com sucesso!");
     } catch (err) {
       showNotification("error", err instanceof Error ? err.message : "Erro ao gerar imagem.");
     } finally {
@@ -1177,11 +1186,40 @@ export function ContentEditForm({ content: initialContent }: ContentEditFormProp
               O sistema cria uma imagem nova parecida com esta, com composição e clima semelhantes. Prefira imagens livres de direitos.
             </p>
           </div>
+          <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3">
+            <label htmlFor="image-ready" className="text-sm font-medium text-foreground">
+              Ou use uma imagem pronta
+            </label>
+            {readyImage ? (
+              <div className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={readyImage} alt="Imagem pronta" className="h-16 w-28 rounded border border-border object-cover" />
+                <Button type="button" size="sm" onClick={() => handleGenerateImage(true)}>
+                  Usar como destaque
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setReadyImage(null)}>
+                  <X className="mr-1 h-3.5 w-3.5" />
+                  Remover
+                </Button>
+              </div>
+            ) : (
+              <input
+                id="image-ready"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => handleReadyFile(e.target.files?.[0])}
+                className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-border file:bg-background file:px-3 file:py-1.5 file:text-xs file:font-medium"
+              />
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              A imagem vai direto para o artigo, sem passar pela IA (ex.: uma foto sua ou uma imagem criada no Canva).
+            </p>
+          </div>
           <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
             <Button type="button" variant="outline" onClick={() => setIsImageModalOpen(false)}>
               Cancelar
             </Button>
-            <Button type="button" onClick={handleGenerateImage} className="gap-1.5">
+            <Button type="button" onClick={() => handleGenerateImage()} className="gap-1.5">
               <ImageIcon className="h-4 w-4" />
               {referenceImage ? "Gerar a partir da referência" : imageScene.trim() ? "Gerar com a minha frase" : "Gerar automaticamente"}
             </Button>

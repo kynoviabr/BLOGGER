@@ -105,28 +105,85 @@ export async function generateFeaturedImage(contentId: string, promptOverride?: 
   const buffer = await callTogether(apiKey, model, prompt, referenceUrl);
 
   // 3. Salva no Storage e registra como imagem de destaque do artigo.
+  const { mediaAssetId, publicUrl } = await saveFeaturedImage(contentId, row.blog_id, title, buffer, prompt, 'TogetherImageProvider');
+
+  const durationMs = Date.now() - startedAt;
+  await admin.from('ai_runs').insert({ content_id: contentId, agent: 'ImageRoute', provider: 'TogetherImageProvider', model, status: 'completed', input_summary: prompt.slice(0, 200), output_summary: `Imagem ${publicUrl.slice(0, 80)}`, duration_ms: durationMs, estimated_cost: 0 } as never);
+  logger.info('FeaturedImage', `Imagem gerada para ${contentId} em ${durationMs}ms (chave: ${source})`);
+  return { mediaAssetId, publicUrl };
+}
+
+// Grava a imagem no Storage, registra em media_assets e vincula como destaque do artigo.
+async function saveFeaturedImage(contentId: string, blogId: string, title: string, buffer: Buffer, prompt: string | null, provider: string): Promise<FeaturedImageResult> {
+  const admin = getSupabaseAdminClient();
   const mime = detectMime(buffer);
   const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-  const filePath = `${row.blog_id}/${contentId}/featured-${Date.now()}.${ext}`;
+  const filePath = `${blogId}/${contentId}/featured-${Date.now()}.${ext}`;
   const { error: uploadError } = await admin.storage.from('blog-assets').upload(filePath, buffer, { contentType: mime, upsert: false });
   if (uploadError) throw new ImageRouteError(`Falha ao salvar a imagem no Storage: ${uploadError.message}`);
   const publicUrl = admin.storage.from('blog-assets').getPublicUrl(filePath).data.publicUrl;
 
   const { data: mediaAsset, error: mediaError } = await admin
     .from('media_assets')
-    .insert({ blog_id: row.blog_id, content_id: contentId, type: 'image', storage_path: filePath, public_url: publicUrl, alt_text: `Imagem de destaque para ${title}`.slice(0, 300), prompt, provider: 'TogetherImageProvider' } as never)
+    .insert({ blog_id: blogId, content_id: contentId, type: 'image', storage_path: filePath, public_url: publicUrl, alt_text: `Imagem de destaque para ${title}`.slice(0, 300), prompt, provider } as never)
     .select('id')
     .single();
   if (mediaError || !mediaAsset) throw new ImageRouteError(`Falha ao registrar a imagem: ${mediaError?.message ?? 'desconhecido'}`);
   const mediaAssetId = (mediaAsset as { id: string }).id;
 
   const { error: linkError } = await admin.from('content_items').update({ featured_image_id: mediaAssetId } as never).eq('id', contentId);
-  if (linkError) throw new ImageRouteError(`Imagem gerada, mas não foi vinculada ao artigo: ${linkError.message}`);
+  if (linkError) throw new ImageRouteError(`Imagem salva, mas não foi vinculada ao artigo: ${linkError.message}`);
   // Artigo em produção (texto pronto, esperando a imagem) passa para Revisão já com a imagem.
   await admin.from('content_items').update({ status: 'reviewing' } as never).eq('id', contentId).eq('status', 'researching').neq('body', '');
-
-  const durationMs = Date.now() - startedAt;
-  await admin.from('ai_runs').insert({ content_id: contentId, agent: 'ImageRoute', provider: 'TogetherImageProvider', model, status: 'completed', input_summary: prompt.slice(0, 200), output_summary: `Imagem ${publicUrl.slice(0, 80)}`, duration_ms: durationMs, estimated_cost: 0 } as never);
-  logger.info('FeaturedImage', `Imagem gerada para ${contentId} em ${durationMs}ms (chave: ${source})`);
   return { mediaAssetId, publicUrl };
+}
+
+// Sites de onde a Vercel aceita baixar uma imagem pronta (Canva e o próprio Storage).
+const ALLOWED_IMAGE_HOSTS = [/^media\.canva\.com$/, /^export-download\.canva\.com$/, /^document-export\.canva\.com$/, /\.supabase\.co$/];
+const MAX_UPLOAD_BYTES = 15_000_000;
+
+export function isAllowedImageUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && ALLOWED_IMAGE_HOSTS.some((re) => re.test(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
+// Reduz para no máximo 1600 px de largura e grava como JPEG, como as imagens geradas.
+async function normalizeImage(input: Buffer): Promise<Buffer> {
+  const sharp = (await import('sharp')).default;
+  return sharp(input).rotate().resize({ width: 1600, withoutEnlargement: true }).jpeg({ quality: 85, mozjpeg: true }).toBuffer();
+}
+
+// Usa uma imagem pronta (enviada pela pessoa ou baixada do Canva) como destaque, sem gerar nada.
+export async function attachReadyFeaturedImage(contentId: string, source: { buffer: Buffer } | { url: string }, provider = 'UploadedImage'): Promise<FeaturedImageResult> {
+  const admin = getSupabaseAdminClient();
+  const { data: item, error } = await admin.from('content_items').select('id, title, blog_id').eq('id', contentId).maybeSingle();
+  if (error || !item) throw new ImageRouteError('Artigo não encontrado.', 404);
+  const row = item as unknown as { title: string | null; blog_id: string };
+
+  let raw: Buffer;
+  if ('url' in source) {
+    if (!isAllowedImageUrl(source.url)) throw new ImageRouteError('Link de imagem não permitido. Use uma imagem do Canva ou envie o arquivo.', 400);
+    const res = await fetch(source.url, { signal: AbortSignal.timeout(30_000), redirect: 'error' });
+    if (!res.ok) throw new ImageRouteError(`Não foi possível baixar a imagem (HTTP ${res.status}).`, 400);
+    const type = res.headers.get('content-type') ?? '';
+    if (!type.startsWith('image/')) throw new ImageRouteError('O link não aponta para uma imagem.', 400);
+    raw = Buffer.from(await res.arrayBuffer());
+  } else {
+    raw = source.buffer;
+  }
+  if (raw.length > MAX_UPLOAD_BYTES) throw new ImageRouteError('A imagem é grande demais (máximo 15 MB).', 400);
+
+  let buffer: Buffer;
+  try {
+    buffer = await normalizeImage(raw);
+  } catch {
+    throw new ImageRouteError('Arquivo de imagem inválido. Use JPG, PNG ou WebP.', 400);
+  }
+  const result = await saveFeaturedImage(contentId, row.blog_id, String(row.title ?? ''), buffer, null, provider);
+  logger.info('FeaturedImage', `Imagem pronta (${provider}) vinculada a ${contentId}`);
+  return result;
 }
