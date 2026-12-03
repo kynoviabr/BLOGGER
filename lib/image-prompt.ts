@@ -9,21 +9,15 @@ export interface ImagePromptInput {
   scene?: string | null;
 }
 
+// Só estilos fotográficos: as imagens de destaque devem parecer fotos reais, não desenhos.
 const MEDIUMS = [
   "documentary photograph, natural candid moment, 35mm film look",
-  "cinematic wide still, anamorphic lens, film grain",
-  "editorial magazine photograph with a bold, clean composition",
+  "editorial magazine photograph with a clean, uncluttered composition",
   "street photography, real place, real people going about their day",
   "warm lifestyle photograph, authentic and unposed",
-  "flat vector illustration with a limited, confident palette",
-  "hand-drawn ink and watercolor illustration",
-  "paper-cut collage with layered textures",
-  "risograph-style print with grainy overlapping colors",
-  "soft 3D clay render, playful and tactile",
-  "isometric 3D scene with small detailed elements",
-  "oil painting with visible brush strokes",
-  "retro 1970s poster art",
-  "minimal Swiss-style graphic poster with geometric shapes",
+  "professional photograph of a real person in a real everyday setting",
+  "candid photojournalism photograph with natural expressions",
+  "cinematic photograph shot on a full-frame camera with a 50mm lens",
   "macro photograph of a meaningful everyday object",
 ];
 
@@ -45,7 +39,6 @@ const LIGHTS = [
   "blue hour city lights",
   "bright high-key studio light",
   "moody low-key light with deep shadows",
-  "neon accents at night",
   "warm indoor lamp light",
   "crisp morning light",
 ];
@@ -53,7 +46,7 @@ const LIGHTS = [
 const PALETTES = [
   "warm earthy tones",
   "fresh greens and blues",
-  "vibrant complementary colors",
+  "natural true-to-life colors",
   "muted pastel palette",
   "high-contrast black and white with one accent color",
   "teal and orange",
@@ -61,7 +54,7 @@ const PALETTES = [
   "sunny yellows and corals",
 ];
 
-const MOODS = ["optimistic", "calm and reassuring", "energetic", "curious", "aspirational", "thoughtful", "playful", "confident"];
+const MOODS = ["optimistic", "calm and reassuring", "energetic", "curious", "aspirational", "thoughtful", "confident"];
 
 function pick<T>(list: T[]): T {
   return list[Math.floor(Math.random() * list.length)];
@@ -89,6 +82,8 @@ export function buildFeaturedImagePrompt(input: ImagePromptInput): string {
     `Style: ${pick(MEDIUMS)}.`,
     `Composition: ${pick(FRAMINGS)}.`,
     `Lighting: ${pick(LIGHTS)}. Colors: ${pick(PALETTES)}. Mood: ${pick(MOODS)}.`,
+    "Photorealistic: it must look like a real photograph taken with a camera, with natural skin texture, real materials and realistic proportions.",
+    "Not an illustration, drawing, cartoon, vector art, 3D render, painting or poster.",
     "Landscape format. Avoid written words, captions or watermarks in the image.",
   ].join(" ");
 }
